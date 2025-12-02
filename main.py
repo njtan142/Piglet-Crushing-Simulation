@@ -35,6 +35,7 @@ GREEN = (0, 255, 0)
 RED = (255, 0, 0)
 YELLOW = (255, 255, 0)
 BLUE = (0, 100, 255)
+ORANGE = (255, 165, 0)
 GRAY = (128, 128, 128)
 LIGHT_GRAY = (200, 200, 200)
 DARK_GRAY = (64, 64, 64)
@@ -199,6 +200,27 @@ class CrushingEvent:
     sow_id: int
 
 
+@dataclass
+class PigSnapshot:
+    """Snapshot of a pig's state at a point in time"""
+    pig_id: int
+    x: float
+    y: float
+    width: float
+    height: float
+    collision_width: float
+    collision_height: float
+    state: Optional[str] = None  # Only for sows
+
+
+@dataclass 
+class HistoryFrame:
+    """A single frame of simulation history"""
+    time: float
+    sow_snapshots: List[PigSnapshot]
+    piglet_snapshots: List[PigSnapshot]
+
+
 class Pig:
     def __init__(self, x: float, y: float, pig_id: int):
         self.id = pig_id
@@ -256,6 +278,25 @@ class Pig:
         dx = (x - self.x) / (self.width / 2)
         dy = (y - self.y) / (self.height / 2)
         return dx * dx + dy * dy <= 1
+    
+    def get_snapshot(self) -> PigSnapshot:
+        return PigSnapshot(
+            pig_id=self.id,
+            x=self.x,
+            y=self.y,
+            width=self.width,
+            height=self.height,
+            collision_width=self.collision_width,
+            collision_height=self.collision_height
+        )
+    
+    def apply_snapshot(self, snapshot: PigSnapshot):
+        self.x = snapshot.x
+        self.y = snapshot.y
+        self.width = snapshot.width
+        self.height = snapshot.height
+        self.collision_width = snapshot.collision_width
+        self.collision_height = snapshot.collision_height
     
     def draw(self, screen: pygame.Surface, color: Tuple[int, int, int], camera: 'Camera' = None):
         # Get screen coordinates
@@ -367,6 +408,16 @@ class Sow(Pig):
         if self.previous_state == SowState.SITTING and self.state == SowState.LYING:
             return True
         return False
+    
+    def get_snapshot(self) -> PigSnapshot:
+        snapshot = super().get_snapshot()
+        snapshot.state = self.state.value
+        return snapshot
+    
+    def apply_snapshot(self, snapshot: PigSnapshot):
+        super().apply_snapshot(snapshot)
+        if snapshot.state:
+            self.state = SowState(snapshot.state)
     
     def draw(self, screen: pygame.Surface, color: Tuple[int, int, int] = None, camera: 'Camera' = None):
         if color is None:
@@ -609,18 +660,68 @@ class Simulation:
         self.camera = Camera(SCREEN_WIDTH, SCREEN_HEIGHT)
         self.reset_view_button = Button(SCREEN_WIDTH - 120, SCREEN_HEIGHT - 130, 100, 30, "Reset View")
         
+        # History recording for playback
+        self.history: List[HistoryFrame] = []
+        self.history_max_duration = 10.0  # Keep 10 seconds of history
+        self.record_interval = 1/30  # Record at 30fps
+        self.last_record_time = 0.0
+        
+        # Playback state
+        self.playback_mode = False
+        self.playback_time = 0.0
+        self.playback_start_time = 0.0
+        self.playback_end_time = 0.0
+        self.playback_event_time = 0.0  # Time of the crushing event
+        self.playback_speed = 1.0
+        self.playback_slider = Slider(720, SCREEN_HEIGHT - 130, 250, 20, 0, 10, 5, "Playback")
+        self.exit_playback_button = Button(980, SCREEN_HEIGHT - 130, 100, 30, "Exit Replay")
+        
+        # Pending playback (waiting to record post-event)
+        self.pending_playback = False
+        self.pending_event_time = 0.0
+        self.post_event_duration = 5.0  # Record 5 seconds after event
+        
     def run(self):
         while self.running:
             dt = self.clock.tick(60) / 1000.0  # Delta time in seconds
             
             self.handle_events()
             
-            if not self.paused:
+            if self.playback_mode:
+                # Update playback
+                self.update_playback(dt)
+            elif self.pending_playback:
+                # Continue recording after event for post-event duration
+                self.update(dt * self.speed)
+                
+                # Check if we've recorded enough post-event
+                if self.time >= self.pending_event_time + self.post_event_duration:
+                    self.finalize_playback()
+            elif not self.paused:
                 self.update(dt * self.speed)
                 
             self.draw()
             
         pygame.quit()
+    
+    def update_playback(self, dt: float):
+        """Update playback state"""
+        if not self.paused:
+            self.playback_time += dt * self.playback_speed
+            
+            # Loop playback
+            if self.playback_time > self.playback_end_time:
+                self.playback_time = self.playback_start_time
+            elif self.playback_time < self.playback_start_time:
+                self.playback_time = self.playback_end_time
+        
+        # Update slider to match playback time
+        self.playback_slider.value = self.playback_time - self.playback_start_time
+        
+        # Apply the frame
+        frame = self.get_interpolated_frame(self.playback_time)
+        if frame:
+            self.apply_playback_frame(frame)
         
     def handle_events(self):
         for event in pygame.event.get():
@@ -630,6 +731,29 @@ class Simulation:
             # Handle camera pan/zoom first
             if self.camera.handle_event(event, SCREEN_HEIGHT - CONTROL_PANEL_HEIGHT):
                 continue
+            
+            # Handle playback-specific controls
+            if self.playback_mode:
+                if self.exit_playback_button.handle_event(event):
+                    self.playback_mode = False
+                    self.paused = True
+                    # Restore to last recorded state
+                    if self.history:
+                        self.apply_playback_frame(self.history[-1])
+                    continue
+                
+                if self.playback_slider.handle_event(event):
+                    self.playback_time = self.playback_start_time + self.playback_slider.value
+                    frame = self.get_interpolated_frame(self.playback_time)
+                    if frame:
+                        self.apply_playback_frame(frame)
+                    continue
+                
+                if self.play_button.handle_event(event):
+                    self.paused = not self.paused
+                    continue
+                    
+                continue  # Skip other controls in playback mode
                 
             # Handle UI elements
             if self.parameter_editor.handle_event(event):
@@ -690,8 +814,121 @@ class Simulation:
                         clicked_pig.selected = True
                         self.parameter_editor.show(clicked_pig, SCREEN_WIDTH, SCREEN_HEIGHT)
                         
+    def record_history(self):
+        """Record current state to history"""
+        sow_snapshots = [sow.get_snapshot() for sow in self.sows]
+        piglet_snapshots = [piglet.get_snapshot() for piglet in self.piglets]
+        
+        frame = HistoryFrame(
+            time=self.time,
+            sow_snapshots=sow_snapshots,
+            piglet_snapshots=piglet_snapshots
+        )
+        self.history.append(frame)
+        
+        # Remove old history beyond max duration
+        while self.history and self.history[0].time < self.time - self.history_max_duration:
+            self.history.pop(0)
+    
+    def start_playback(self, event_time: float):
+        """Start playback mode centered on an event (called after post-event recording)"""
+        if not self.history:
+            return
+            
+        self.playback_mode = True
+        self.playback_event_time = event_time
+        
+        # Set timeline: 5 seconds before to 5 seconds after the event
+        self.playback_start_time = max(self.history[0].time, event_time - 5.0)
+        self.playback_end_time = min(self.history[-1].time, event_time + 5.0)
+        self.playback_time = self.playback_start_time
+        
+        # Update slider range
+        duration = self.playback_end_time - self.playback_start_time
+        self.playback_slider.min_val = 0
+        self.playback_slider.max_val = max(0.1, duration)  # Prevent zero range
+        self.playback_slider.value = 0
+        self.playback_slider.label = "Replay"
+        
+        self.paused = True  # Start paused at beginning
+    
+    def finalize_playback(self):
+        """Called after post-event recording is complete"""
+        self.pending_playback = False
+        self.start_playback(self.pending_event_time)
+    
+    def get_interpolated_frame(self, time: float) -> Optional[HistoryFrame]:
+        """Get interpolated frame at given time"""
+        if not self.history:
+            return None
+            
+        # Find surrounding frames
+        prev_frame = None
+        next_frame = None
+        
+        for i, frame in enumerate(self.history):
+            if frame.time <= time:
+                prev_frame = frame
+            if frame.time >= time and next_frame is None:
+                next_frame = frame
+                break
+        
+        if prev_frame is None:
+            return self.history[0] if self.history else None
+        if next_frame is None or prev_frame == next_frame:
+            return prev_frame
+            
+        # Interpolate between frames
+        t = (time - prev_frame.time) / (next_frame.time - prev_frame.time)
+        
+        interpolated_sows = []
+        for prev_snap, next_snap in zip(prev_frame.sow_snapshots, next_frame.sow_snapshots):
+            interpolated_sows.append(PigSnapshot(
+                pig_id=prev_snap.pig_id,
+                x=prev_snap.x + (next_snap.x - prev_snap.x) * t,
+                y=prev_snap.y + (next_snap.y - prev_snap.y) * t,
+                width=prev_snap.width + (next_snap.width - prev_snap.width) * t,
+                height=prev_snap.height + (next_snap.height - prev_snap.height) * t,
+                collision_width=prev_snap.collision_width + (next_snap.collision_width - prev_snap.collision_width) * t,
+                collision_height=prev_snap.collision_height + (next_snap.collision_height - prev_snap.collision_height) * t,
+                state=next_snap.state if t > 0.5 else prev_snap.state
+            ))
+        
+        interpolated_piglets = []
+        for prev_snap, next_snap in zip(prev_frame.piglet_snapshots, next_frame.piglet_snapshots):
+            interpolated_piglets.append(PigSnapshot(
+                pig_id=prev_snap.pig_id,
+                x=prev_snap.x + (next_snap.x - prev_snap.x) * t,
+                y=prev_snap.y + (next_snap.y - prev_snap.y) * t,
+                width=prev_snap.width + (next_snap.width - prev_snap.width) * t,
+                height=prev_snap.height + (next_snap.height - prev_snap.height) * t,
+                collision_width=prev_snap.collision_width + (next_snap.collision_width - prev_snap.collision_width) * t,
+                collision_height=prev_snap.collision_height + (next_snap.collision_height - prev_snap.collision_height) * t
+            ))
+        
+        return HistoryFrame(time=time, sow_snapshots=interpolated_sows, piglet_snapshots=interpolated_piglets)
+    
+    def apply_playback_frame(self, frame: HistoryFrame):
+        """Apply a history frame to the pigs"""
+        for snapshot in frame.sow_snapshots:
+            for sow in self.sows:
+                if sow.id == snapshot.pig_id:
+                    sow.apply_snapshot(snapshot)
+                    break
+        
+        for snapshot in frame.piglet_snapshots:
+            for piglet in self.piglets:
+                if piglet.id == snapshot.pig_id:
+                    piglet.apply_snapshot(snapshot)
+                    break
+    
     def update(self, dt: float):
         self.time += dt
+        
+        # Record history periodically
+        if self.time - self.last_record_time >= self.record_interval:
+            self.record_history()
+            self.last_record_time = self.time
         
         # Update all pigs
         for sow in self.sows:
@@ -721,8 +958,10 @@ class Simulation:
                         # Record the crushing event
                         event = CrushingEvent(self.time, piglet.id, sow.id)
                         self.crushing_events.append(event)
-                        # Pause the simulation when crushing event happens
-                        self.paused = True
+                        # Record this frame and start pending playback
+                        self.record_history()
+                        self.pending_playback = True
+                        self.pending_event_time = self.time
                         
         self.active_overlaps = current_overlaps
         
@@ -834,37 +1073,91 @@ class Simulation:
         pygame.draw.rect(self.screen, LIGHT_GRAY, panel_rect)
         pygame.draw.line(self.screen, BLACK, (0, panel_rect.top), (SCREEN_WIDTH, panel_rect.top), 2)
         
-        # Draw play/pause button
-        self.play_button.text = "Play" if self.paused else "Pause"
-        self.play_button.draw(self.screen)
-        
-        # Draw speed slider
-        self.speed_slider.draw(self.screen)
-        
-        # Draw sow dimension sliders
-        for slider in self.sow_sliders:
-            slider.draw(self.screen)
-        
-        # Draw reset view button
-        self.reset_view_button.draw(self.screen)
-        
-        # Draw simulation time
         font = pygame.font.Font(None, 24)
         
-        # Draw zoom level
-        zoom_text = font.render(f"Zoom: {self.camera.zoom:.1f}x", True, BLACK)
-        self.screen.blit(zoom_text, (SCREEN_WIDTH - 120, SCREEN_HEIGHT - 95))
-        
-        time_text = font.render(f"Time: {self.time:.1f}s", True, BLACK)
-        self.screen.blit(time_text, (20, SCREEN_HEIGHT - 130))
-        
-        # Draw status
-        status = "PAUSED" if self.paused else "RUNNING"
-        status_text = font.render(f"Status: {status}", True, BLACK)
-        self.screen.blit(status_text, (20, SCREEN_HEIGHT - 100))
-        
-        # Draw crushing events metrics
-        self.draw_metrics()
+        if self.pending_playback:
+            # Show recording indicator
+            pygame.draw.rect(self.screen, RED, panel_rect, 4)
+            
+            time_since_event = self.time - self.pending_event_time
+            time_remaining = self.post_event_duration - time_since_event
+            
+            record_text = font.render(f"RECORDING POST-EVENT: {time_remaining:.1f}s remaining", True, RED)
+            self.screen.blit(record_text, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 120))
+            
+            progress = time_since_event / self.post_event_duration
+            progress_width = 300
+            pygame.draw.rect(self.screen, GRAY, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 90, progress_width, 20))
+            pygame.draw.rect(self.screen, RED, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 90, int(progress_width * progress), 20))
+            pygame.draw.rect(self.screen, BLACK, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 90, progress_width, 20), 2)
+            
+        elif self.playback_mode:
+            # Draw playback mode indicator
+            pygame.draw.rect(self.screen, ORANGE, panel_rect, 4)
+            
+            mode_text = font.render("REPLAY MODE", True, ORANGE)
+            self.screen.blit(mode_text, (20, SCREEN_HEIGHT - 140))
+            
+            # Draw play/pause button
+            self.play_button.text = "Play" if self.paused else "Pause"
+            self.play_button.draw(self.screen)
+            
+            # Draw playback slider
+            self.playback_slider.draw(self.screen)
+            
+            # Draw exit button
+            self.exit_playback_button.draw(self.screen)
+            
+            # Draw playback time info
+            current_offset = self.playback_time - self.playback_start_time
+            total_duration = self.playback_end_time - self.playback_start_time
+            playback_info = f"Time: {current_offset:.1f}s / {total_duration:.1f}s"
+            info_text = font.render(playback_info, True, BLACK)
+            self.screen.blit(info_text, (20, SCREEN_HEIGHT - 115))
+            
+            # Draw event marker info (relative to replay start)
+            event_offset = self.playback_event_time - self.playback_start_time
+            event_info = f"Crush event at: {event_offset:.1f}s (middle)"
+            event_text = font.render(event_info, True, RED)
+            self.screen.blit(event_text, (20, SCREEN_HEIGHT - 90))
+            
+            # Draw event marker on slider
+            if self.playback_slider.max_val > 0:
+                event_normalized = event_offset / self.playback_slider.max_val
+                marker_x = self.playback_slider.rect.x + event_normalized * self.playback_slider.rect.width
+                pygame.draw.line(self.screen, RED, 
+                               (marker_x, self.playback_slider.rect.y - 5),
+                               (marker_x, self.playback_slider.rect.y + self.playback_slider.rect.height + 5), 3)
+        else:
+            # Normal mode controls
+            # Draw play/pause button
+            self.play_button.text = "Play" if self.paused else "Pause"
+            self.play_button.draw(self.screen)
+            
+            # Draw speed slider
+            self.speed_slider.draw(self.screen)
+            
+            # Draw sow dimension sliders
+            for slider in self.sow_sliders:
+                slider.draw(self.screen)
+            
+            # Draw reset view button
+            self.reset_view_button.draw(self.screen)
+            
+            # Draw zoom level
+            zoom_text = font.render(f"Zoom: {self.camera.zoom:.1f}x", True, BLACK)
+            self.screen.blit(zoom_text, (SCREEN_WIDTH - 120, SCREEN_HEIGHT - 95))
+            
+            time_text = font.render(f"Time: {self.time:.1f}s", True, BLACK)
+            self.screen.blit(time_text, (20, SCREEN_HEIGHT - 130))
+            
+            # Draw status
+            status = "PAUSED" if self.paused else "RUNNING"
+            status_text = font.render(f"Status: {status}", True, BLACK)
+            self.screen.blit(status_text, (20, SCREEN_HEIGHT - 100))
+            
+            # Draw crushing events metrics
+            self.draw_metrics()
         
     def draw_metrics(self):
         font = pygame.font.Font(None, 24)
