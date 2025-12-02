@@ -707,7 +707,8 @@ class Simulation:
         
         # Pending playback (waiting to record post-event)
         self.pending_playback = False
-        self.pending_event_time = 0.0
+        self.pending_event_time = 0.0  # Time of the FIRST event that triggered recording
+        self.latest_event_time = 0.0   # Time of the LATEST event (to extend recording if needed)
         self.post_event_duration = 5.0  # Record 5 seconds after event
         
     def run(self):
@@ -723,8 +724,8 @@ class Simulation:
                 # Continue recording after event for post-event duration
                 self.update(dt * self.speed)
                 
-                # Check if we've recorded enough post-event
-                if self.time >= self.pending_event_time + self.post_event_duration:
+                # Check if we've recorded enough post-event for the LATEST event
+                if self.time >= self.latest_event_time + self.post_event_duration:
                     self.finalize_playback()
             elif not self.paused:
                 self.update(dt * self.speed)
@@ -1032,10 +1033,18 @@ class Simulation:
                         # Record the crushing event
                         event = CrushingEvent(self.time, piglet.id, sow.id)
                         self.crushing_events.append(event)
-                        # Record this frame and start pending playback
+                        # Record this frame
                         self.record_history()
-                        self.pending_playback = True
-                        self.pending_event_time = self.time
+                        
+                        if not self.pending_playback:
+                            # First event - start pending playback
+                            self.pending_playback = True
+                            self.pending_event_time = self.time
+                            self.latest_event_time = self.time
+                        else:
+                            # Another event during recording - extend recording window
+                            # but keep the first event time for replay
+                            self.latest_event_time = self.time
                         
         self.active_overlaps = current_overlaps
         
@@ -1153,13 +1162,17 @@ class Simulation:
             # Show recording indicator
             pygame.draw.rect(self.screen, RED, panel_rect, 4)
             
-            time_since_event = self.time - self.pending_event_time
-            time_remaining = self.post_event_duration - time_since_event
+            time_since_latest = self.time - self.latest_event_time
+            time_remaining = self.post_event_duration - time_since_latest
             
-            record_text = font.render(f"RECORDING POST-EVENT: {time_remaining:.1f}s remaining", True, RED)
-            self.screen.blit(record_text, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 120))
+            # Count events being recorded
+            events_in_window = sum(1 for e in self.crushing_events 
+                                   if e.time >= self.pending_event_time and e.time <= self.latest_event_time)
             
-            progress = time_since_event / self.post_event_duration
+            record_text = font.render(f"RECORDING: {events_in_window} event(s) - {time_remaining:.1f}s remaining", True, RED)
+            self.screen.blit(record_text, (SCREEN_WIDTH // 2 - 180, SCREEN_HEIGHT - 120))
+            
+            progress = time_since_latest / self.post_event_duration
             progress_width = 300
             pygame.draw.rect(self.screen, GRAY, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 90, progress_width, 20))
             pygame.draw.rect(self.screen, RED, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 90, int(progress_width * progress), 20))
