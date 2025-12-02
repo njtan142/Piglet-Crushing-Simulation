@@ -668,6 +668,8 @@ class Simulation:
         
         # UI elements
         self.play_button = Button(SCREEN_WIDTH // 2 - 120, SCREEN_HEIGHT - 130, 100, 40, "Play/Pause")
+        self.add_sow_button = Button(SCREEN_WIDTH // 2 - 230, SCREEN_HEIGHT - 130, 100, 40, "Add Sow")
+        self.add_piglet_button = Button(SCREEN_WIDTH // 2 - 340, SCREEN_HEIGHT - 130, 100, 40, "Add Piglet")
         self.speed_slider = Slider(SCREEN_WIDTH // 2 + 20, SCREEN_HEIGHT - 110, 200, 30, 0.1, 3.0, 1.0, "Speed")
         self.parameter_editor = ParameterEditor()
         
@@ -789,6 +791,12 @@ class Simulation:
             if self.play_button.handle_event(event):
                 self.paused = not self.paused
             
+            if self.add_sow_button.handle_event(event):
+                self.add_sow()
+            
+            if self.add_piglet_button.handle_event(event):
+                self.add_piglet()
+            
             if self.reset_view_button.handle_event(event):
                 self.camera.reset()
                 
@@ -890,6 +898,20 @@ class Simulation:
         """Called after post-event recording is complete"""
         self.pending_playback = False
         self.start_playback(self.pending_event_time)
+    
+    def add_sow(self):
+        """Add a new sow to the simulation"""
+        x = random.randint(self.pigpen.left + 60, self.pigpen.right - 60)
+        y = random.randint(self.pigpen.top + 60, self.pigpen.bottom - 60)
+        self.sows.append(Sow(x, y, self.next_id))
+        self.next_id += 1
+    
+    def add_piglet(self):
+        """Add a new piglet to the simulation"""
+        x = random.randint(self.pigpen.left + 30, self.pigpen.right - 30)
+        y = random.randint(self.pigpen.top + 30, self.pigpen.bottom - 30)
+        self.piglets.append(Piglet(x, y, self.next_id))
+        self.next_id += 1
     
     def replay_event(self, crush_event: CrushingEvent):
         """Replay a specific crushing event from history"""
@@ -1185,6 +1207,10 @@ class Simulation:
             # Draw play/pause button
             self.play_button.text = "Play" if self.paused else "Pause"
             self.play_button.draw(self.screen)
+            
+            # Draw add sow and add piglet buttons
+            self.add_sow_button.draw(self.screen)
+            self.add_piglet_button.draw(self.screen)
             
             # Draw speed slider
             self.speed_slider.draw(self.screen)
