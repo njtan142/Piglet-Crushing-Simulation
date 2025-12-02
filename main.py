@@ -49,6 +49,7 @@ SOW_COLORS = {
 }
 
 PIGLET_COLOR = (255, 200, 200)  # Light pink
+CRUSHED_PIGLET_COLOR = (100, 70, 70)  # Dark grayish pink
 
 
 class SowSettings:
@@ -211,6 +212,7 @@ class PigSnapshot:
     collision_width: float
     collision_height: float
     state: Optional[str] = None  # Only for sows
+    crushed: bool = False  # Only for piglets
 
 
 @dataclass 
@@ -444,10 +446,32 @@ class Piglet(Pig):
         self.collision_height = 20
         self.vx = random.uniform(-80, 80)
         self.vy = random.uniform(-80, 80)
+        self.crushed = False
+    
+    def crush(self):
+        """Mark piglet as crushed - stops movement and changes color"""
+        self.crushed = True
+        self.vx = 0
+        self.vy = 0
+    
+    def get_snapshot(self) -> PigSnapshot:
+        snapshot = super().get_snapshot()
+        snapshot.crushed = self.crushed
+        return snapshot
+    
+    def apply_snapshot(self, snapshot: PigSnapshot):
+        super().apply_snapshot(snapshot)
+        self.crushed = snapshot.crushed
+    
+    def update(self, dt: float, bounds: pygame.Rect):
+        # Crushed piglets don't move
+        if self.crushed:
+            return
+        super().update(dt, bounds)
         
     def draw(self, screen: pygame.Surface, color: Tuple[int, int, int] = None, camera: 'Camera' = None):
         if color is None:
-            color = PIGLET_COLOR
+            color = CRUSHED_PIGLET_COLOR if self.crushed else PIGLET_COLOR
         super().draw(screen, color, camera)
 
 
@@ -662,9 +686,12 @@ class Simulation:
         
         # History recording for playback
         self.history: List[HistoryFrame] = []
-        self.history_max_duration = 10.0  # Keep 10 seconds of history
+        self.history_max_duration = 120.0  # Keep 2 minutes of history for replay
         self.record_interval = 1/30  # Record at 30fps
         self.last_record_time = 0.0
+        
+        # Event replay buttons (clickable areas for each event)
+        self.event_buttons: List[Tuple[pygame.Rect, CrushingEvent]] = []
         
         # Playback state
         self.playback_mode = False
@@ -788,31 +815,38 @@ class Simulation:
                 
             # Handle pig selection
             if event.type == pygame.MOUSEBUTTONDOWN:
-                if event.button == 1 and event.pos[1] < SCREEN_HEIGHT - CONTROL_PANEL_HEIGHT:
-                    # Convert screen coordinates to world coordinates
-                    world_x, world_y = self.camera.screen_to_world(event.pos[0], event.pos[1])
-                    clicked_pig = None
-                    
-                    # Check sows first (they're bigger)
-                    for sow in self.sows:
-                        if sow.contains_point(world_x, world_y):
-                            clicked_pig = sow
+                if event.button == 1:
+                    # Check for event button clicks (replay past events)
+                    for btn_rect, crush_event in self.event_buttons:
+                        if btn_rect.collidepoint(event.pos):
+                            self.replay_event(crush_event)
                             break
-                            
-                    # Check piglets
-                    if not clicked_pig:
-                        for piglet in self.piglets:
-                            if piglet.contains_point(world_x, world_y):
-                                clicked_pig = piglet
-                                break
                     
-                    # Deselect all pigs
-                    for pig in self.sows + self.piglets:
-                        pig.selected = False
+                    if event.pos[1] < SCREEN_HEIGHT - CONTROL_PANEL_HEIGHT:
+                        # Convert screen coordinates to world coordinates
+                        world_x, world_y = self.camera.screen_to_world(event.pos[0], event.pos[1])
+                        clicked_pig = None
                         
-                    if clicked_pig:
-                        clicked_pig.selected = True
-                        self.parameter_editor.show(clicked_pig, SCREEN_WIDTH, SCREEN_HEIGHT)
+                        # Check sows first (they're bigger)
+                        for sow in self.sows:
+                            if sow.contains_point(world_x, world_y):
+                                clicked_pig = sow
+                                break
+                                
+                        # Check piglets
+                        if not clicked_pig:
+                            for piglet in self.piglets:
+                                if piglet.contains_point(world_x, world_y):
+                                    clicked_pig = piglet
+                                    break
+                        
+                        # Deselect all pigs
+                        for pig in self.sows + self.piglets:
+                            pig.selected = False
+                            
+                        if clicked_pig:
+                            clicked_pig.selected = True
+                            self.parameter_editor.show(clicked_pig, SCREEN_WIDTH, SCREEN_HEIGHT)
                         
     def record_history(self):
         """Record current state to history"""
@@ -856,6 +890,21 @@ class Simulation:
         """Called after post-event recording is complete"""
         self.pending_playback = False
         self.start_playback(self.pending_event_time)
+    
+    def replay_event(self, crush_event: CrushingEvent):
+        """Replay a specific crushing event from history"""
+        if not self.history:
+            return
+        
+        event_time = crush_event.time
+        
+        # Check if we have history around this event
+        if self.history[0].time > event_time + 5 or self.history[-1].time < event_time - 5:
+            # Event is too old or too new, can't replay
+            return
+        
+        self.paused = True
+        self.start_playback(event_time)
     
     def get_interpolated_frame(self, time: float) -> Optional[HistoryFrame]:
         """Get interpolated frame at given time"""
@@ -903,7 +952,8 @@ class Simulation:
                 width=prev_snap.width + (next_snap.width - prev_snap.width) * t,
                 height=prev_snap.height + (next_snap.height - prev_snap.height) * t,
                 collision_width=prev_snap.collision_width + (next_snap.collision_width - prev_snap.collision_width) * t,
-                collision_height=prev_snap.collision_height + (next_snap.collision_height - prev_snap.collision_height) * t
+                collision_height=prev_snap.collision_height + (next_snap.collision_height - prev_snap.collision_height) * t,
+                crushed=next_snap.crushed if t > 0.5 else prev_snap.crushed
             ))
         
         return HistoryFrame(time=time, sow_snapshots=interpolated_sows, piglet_snapshots=interpolated_piglets)
@@ -954,7 +1004,9 @@ class Simulation:
                     current_overlaps.add(overlap_key)
                     
                     # Check for crushing event (dangerous state transition while overlapping)
-                    if sow.is_dangerous_transition():
+                    if sow.is_dangerous_transition() and not piglet.crushed:
+                        # Crush the piglet
+                        piglet.crush()
                         # Record the crushing event
                         event = CrushingEvent(self.time, piglet.id, sow.id)
                         self.crushing_events.append(event)
@@ -1161,30 +1213,59 @@ class Simulation:
         
     def draw_metrics(self):
         font = pygame.font.Font(None, 24)
+        small_font = pygame.font.Font(None, 18)
+        
+        # Clear event buttons
+        self.event_buttons = []
         
         # Title
-        title = font.render("Crushing Events:", True, BLACK)
-        self.screen.blit(title, (SCREEN_WIDTH - 350, SCREEN_HEIGHT - 140))
+        title = font.render("Crushing Events (click to replay):", True, BLACK)
+        self.screen.blit(title, (SCREEN_WIDTH - 380, SCREEN_HEIGHT - 140))
         
         # Event count
         count_text = font.render(f"Total: {len(self.crushing_events)}", True, RED)
-        self.screen.blit(count_text, (SCREEN_WIDTH - 350, SCREEN_HEIGHT - 115))
+        self.screen.blit(count_text, (SCREEN_WIDTH - 380, SCREEN_HEIGHT - 115))
         
-        # Recent events (show last 5)
+        # Recent events (show last 5) - make them clickable
         y_offset = SCREEN_HEIGHT - 90
         recent_events = self.crushing_events[-5:] if self.crushing_events else []
         
         for event in reversed(recent_events):
+            # Check if this event can be replayed (has history)
+            can_replay = (self.history and 
+                         self.history[0].time <= event.time - 5 and 
+                         self.history[-1].time >= event.time + 5)
+            
+            # Create button rect
+            btn_rect = pygame.Rect(SCREEN_WIDTH - 380, y_offset - 2, 360, 18)
+            
+            # Hover effect
+            mouse_pos = pygame.mouse.get_pos()
+            is_hovered = btn_rect.collidepoint(mouse_pos) and can_replay
+            
+            if can_replay:
+                self.event_buttons.append((btn_rect, event))
+                if is_hovered:
+                    pygame.draw.rect(self.screen, LIGHT_GRAY, btn_rect)
+            
+            # Draw event text
+            color = BLUE if (can_replay and is_hovered) else (DARK_GRAY if can_replay else GRAY)
             event_text = font.render(
                 f"t={event.time:.1f}s - Piglet #{event.piglet_id} by Sow #{event.sow_id}",
-                True, DARK_GRAY
+                True, color
             )
-            self.screen.blit(event_text, (SCREEN_WIDTH - 350, y_offset))
+            self.screen.blit(event_text, (SCREEN_WIDTH - 375, y_offset))
+            
+            # Draw replay indicator
+            if can_replay:
+                replay_text = small_font.render("▶", True, BLUE if is_hovered else DARK_GRAY)
+                self.screen.blit(replay_text, (SCREEN_WIDTH - 395, y_offset + 2))
+            
             y_offset += 18
             
         if not self.crushing_events:
             no_events = font.render("No events recorded", True, GRAY)
-            self.screen.blit(no_events, (SCREEN_WIDTH - 350, SCREEN_HEIGHT - 90))
+            self.screen.blit(no_events, (SCREEN_WIDTH - 380, SCREEN_HEIGHT - 90))
 
 
 if __name__ == "__main__":
