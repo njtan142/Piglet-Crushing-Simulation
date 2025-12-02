@@ -40,6 +40,14 @@ GRAY = (128, 128, 128)
 LIGHT_GRAY = (200, 200, 200)
 DARK_GRAY = (64, 64, 64)
 STRAW_COLOR = (218, 165, 32)
+PANEL_BG = (45, 45, 55)  # Dark panel background
+PANEL_SECTION = (60, 60, 70)  # Section background
+ACCENT_GREEN = (76, 175, 80)  # Green accent for play
+ACCENT_RED = (244, 67, 54)  # Red accent for pause/stop
+ACCENT_BLUE = (33, 150, 243)  # Blue accent
+ACCENT_ORANGE = (255, 152, 0)  # Orange accent
+TEXT_LIGHT = (240, 240, 240)  # Light text
+TEXT_DIM = (160, 160, 160)  # Dimmed text
 
 # Sow colors based on state
 SOW_COLORS = {
@@ -476,20 +484,23 @@ class Piglet(Pig):
 
 
 class Button:
-    def __init__(self, x: int, y: int, width: int, height: int, text: str, color: Tuple[int, int, int] = GRAY):
+    def __init__(self, x: int, y: int, width: int, height: int, text: str, color: Tuple[int, int, int] = GRAY, text_color: Tuple[int, int, int] = None):
         self.rect = pygame.Rect(x, y, width, height)
         self.text = text
         self.color = color
-        self.hover_color = tuple(min(c + 30, 255) for c in color)
+        self.hover_color = tuple(min(c + 40, 255) for c in color)
+        self.text_color = text_color if text_color else (WHITE if sum(color) < 400 else BLACK)
         self.is_hovered = False
+        self.border_radius = 6
         
     def draw(self, screen: pygame.Surface):
         color = self.hover_color if self.is_hovered else self.color
-        pygame.draw.rect(screen, color, self.rect)
-        pygame.draw.rect(screen, BLACK, self.rect, 2)
+        pygame.draw.rect(screen, color, self.rect, border_radius=self.border_radius)
+        if self.is_hovered:
+            pygame.draw.rect(screen, WHITE, self.rect, 2, border_radius=self.border_radius)
         
-        font = pygame.font.Font(None, 24)
-        text = font.render(self.text, True, BLACK)
+        font = pygame.font.Font(None, 22)
+        text = font.render(self.text, True, self.text_color)
         text_rect = text.get_rect(center=self.rect.center)
         screen.blit(text, text_rect)
         
@@ -503,31 +514,40 @@ class Button:
 
 
 class Slider:
-    def __init__(self, x: int, y: int, width: int, height: int, min_val: float, max_val: float, initial: float, label: str):
+    def __init__(self, x: int, y: int, width: int, height: int, min_val: float, max_val: float, initial: float, label: str, track_color: Tuple[int, int, int] = None, handle_color: Tuple[int, int, int] = None):
         self.rect = pygame.Rect(x, y, width, height)
         self.min_val = min_val
         self.max_val = max_val
         self.value = initial
         self.label = label
         self.dragging = False
+        self.track_color = track_color if track_color else (80, 80, 90)
+        self.handle_color = handle_color if handle_color else ACCENT_BLUE
         
-    def draw(self, screen: pygame.Surface):
-        # Draw track
-        track_rect = pygame.Rect(self.rect.x, self.rect.y + self.rect.height // 2 - 3, self.rect.width, 6)
-        pygame.draw.rect(screen, GRAY, track_rect)
-        pygame.draw.rect(screen, BLACK, track_rect, 1)
+    def draw(self, screen: pygame.Surface, show_label: bool = True):
+        # Draw label
+        if show_label:
+            font = pygame.font.Font(None, 18)
+            text = font.render(f"{self.label}: {self.value:.2f}", True, TEXT_LIGHT)
+            screen.blit(text, (self.rect.x, self.rect.y - 16))
+        
+        # Draw track background
+        track_height = 6
+        track_rect = pygame.Rect(self.rect.x, self.rect.y + self.rect.height // 2 - track_height // 2, self.rect.width, track_height)
+        pygame.draw.rect(screen, self.track_color, track_rect, border_radius=3)
+        
+        # Draw filled portion
+        normalized = (self.value - self.min_val) / (self.max_val - self.min_val)
+        filled_width = int(normalized * self.rect.width)
+        if filled_width > 0:
+            filled_rect = pygame.Rect(self.rect.x, track_rect.y, filled_width, track_height)
+            pygame.draw.rect(screen, self.handle_color, filled_rect, border_radius=3)
         
         # Draw handle
-        normalized = (self.value - self.min_val) / (self.max_val - self.min_val)
         handle_x = self.rect.x + normalized * self.rect.width
-        handle_rect = pygame.Rect(handle_x - 8, self.rect.y, 16, self.rect.height)
-        pygame.draw.rect(screen, LIGHT_GRAY, handle_rect)
-        pygame.draw.rect(screen, BLACK, handle_rect, 2)
-        
-        # Draw label
-        font = pygame.font.Font(None, 20)
-        text = font.render(f"{self.label}: {self.value:.1f}", True, BLACK)
-        screen.blit(text, (self.rect.x, self.rect.y - 20))
+        handle_radius = 8
+        pygame.draw.circle(screen, self.handle_color, (int(handle_x), self.rect.y + self.rect.height // 2), handle_radius)
+        pygame.draw.circle(screen, WHITE, (int(handle_x), self.rect.y + self.rect.height // 2), handle_radius - 2)
         
     def handle_event(self, event: pygame.event.Event) -> bool:
         if event.type == pygame.MOUSEBUTTONDOWN:
@@ -666,25 +686,34 @@ class Simulation:
         self.crushing_events: List[CrushingEvent] = []
         self.active_overlaps: set = set()  # Track current overlaps (piglet_id, sow_id)
         
-        # UI elements
-        self.play_button = Button(SCREEN_WIDTH // 2 - 120, SCREEN_HEIGHT - 130, 100, 40, "Play/Pause")
-        self.add_sow_button = Button(SCREEN_WIDTH // 2 - 230, SCREEN_HEIGHT - 130, 100, 40, "Add Sow")
-        self.add_piglet_button = Button(SCREEN_WIDTH // 2 - 340, SCREEN_HEIGHT - 130, 100, 40, "Add Piglet")
-        self.speed_slider = Slider(SCREEN_WIDTH // 2 + 20, SCREEN_HEIGHT - 110, 200, 30, 0.1, 3.0, 1.0, "Speed")
+        # UI elements - organized layout
+        # Left section: Simulation controls
+        self.play_button = Button(20, SCREEN_HEIGHT - 100, 90, 35, "Play", ACCENT_GREEN)
+        self.add_piglet_button = Button(120, SCREEN_HEIGHT - 100, 90, 35, "+ Piglet", ACCENT_BLUE)
+        self.add_sow_button = Button(220, SCREEN_HEIGHT - 100, 90, 35, "+ Sow", ACCENT_ORANGE)
+        
+        # Center section: Speed control
+        self.speed_slider = Slider(340, SCREEN_HEIGHT - 85, 150, 20, 0.1, 3.0, 1.0, "Speed", handle_color=ACCENT_GREEN)
+        
+        # Right section: View controls  
+        self.reset_view_button = Button(SCREEN_WIDTH - 110, SCREEN_HEIGHT - 100, 100, 35, "Reset View", PANEL_SECTION)
+        
         self.parameter_editor = ParameterEditor()
         
-        # Sow dimension multiplier sliders
+        # Bottom row: Sow dimension sliders
+        slider_y = SCREEN_HEIGHT - 35
+        slider_width = 100
+        slider_spacing = 115
         self.sow_sliders = [
-            Slider(20, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.standing_width, "Stand W"),
-            Slider(160, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.standing_height, "Stand H"),
-            Slider(300, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.sitting_size, "Sit Size"),
-            Slider(440, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.lying_width, "Lie W"),
-            Slider(580, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.lying_height, "Lie H"),
+            Slider(20, slider_y, slider_width, 20, 0.3, 2.0, sow_settings.standing_width, "Stand W", handle_color=ACCENT_ORANGE),
+            Slider(20 + slider_spacing, slider_y, slider_width, 20, 0.3, 2.0, sow_settings.standing_height, "Stand H", handle_color=ACCENT_ORANGE),
+            Slider(20 + slider_spacing * 2, slider_y, slider_width, 20, 0.3, 2.0, sow_settings.sitting_size, "Sit Size", handle_color=ACCENT_ORANGE),
+            Slider(20 + slider_spacing * 3, slider_y, slider_width, 20, 0.3, 2.0, sow_settings.lying_width, "Lie W", handle_color=ACCENT_ORANGE),
+            Slider(20 + slider_spacing * 4, slider_y, slider_width, 20, 0.3, 2.0, sow_settings.lying_height, "Lie H", handle_color=ACCENT_ORANGE),
         ]
         
         # Camera for pan and zoom
         self.camera = Camera(SCREEN_WIDTH, SCREEN_HEIGHT)
-        self.reset_view_button = Button(SCREEN_WIDTH - 120, SCREEN_HEIGHT - 130, 100, 30, "Reset View")
         
         # History recording for playback
         self.history: List[HistoryFrame] = []
@@ -702,8 +731,8 @@ class Simulation:
         self.playback_end_time = 0.0
         self.playback_event_time = 0.0  # Time of the crushing event
         self.playback_speed = 1.0
-        self.playback_slider = Slider(720, SCREEN_HEIGHT - 130, 250, 20, 0, 10, 5, "Playback")
-        self.exit_playback_button = Button(980, SCREEN_HEIGHT - 130, 100, 30, "Exit Replay")
+        self.playback_slider = Slider(200, SCREEN_HEIGHT - 85, 400, 20, 0, 10, 5, "Timeline", handle_color=ACCENT_ORANGE)
+        self.exit_playback_button = Button(SCREEN_WIDTH - 120, SCREEN_HEIGHT - 100, 110, 35, "Exit Replay", ACCENT_RED)
         
         # Pending playback (waiting to record post-event)
         self.pending_playback = False
@@ -921,9 +950,9 @@ class Simulation:
         
         event_time = crush_event.time
         
-        # Check if we have history around this event
-        if self.history[0].time > event_time + 5 or self.history[-1].time < event_time - 5:
-            # Event is too old or too new, can't replay
+        # Check if we have history covering this event
+        if self.history[0].time > event_time or self.history[-1].time < event_time:
+            # Event is not in history range, can't replay
             return
         
         self.paused = True
@@ -1151,132 +1180,147 @@ class Simulation:
                     self.screen.blit(text, text_rect)
                     
     def draw_control_panel(self):
-        # Draw panel background
+        # Draw panel background with gradient effect
         panel_rect = pygame.Rect(0, SCREEN_HEIGHT - CONTROL_PANEL_HEIGHT, SCREEN_WIDTH, CONTROL_PANEL_HEIGHT)
-        pygame.draw.rect(self.screen, LIGHT_GRAY, panel_rect)
-        pygame.draw.line(self.screen, BLACK, (0, panel_rect.top), (SCREEN_WIDTH, panel_rect.top), 2)
+        pygame.draw.rect(self.screen, PANEL_BG, panel_rect)
         
-        font = pygame.font.Font(None, 24)
+        # Draw top accent line
+        pygame.draw.line(self.screen, ACCENT_BLUE, (0, panel_rect.top), (SCREEN_WIDTH, panel_rect.top), 3)
+        
+        font = pygame.font.Font(None, 22)
+        small_font = pygame.font.Font(None, 18)
         
         if self.pending_playback:
-            # Show recording indicator
-            pygame.draw.rect(self.screen, RED, panel_rect, 4)
+            # Recording mode - red accent
+            pygame.draw.line(self.screen, ACCENT_RED, (0, panel_rect.top), (SCREEN_WIDTH, panel_rect.top), 3)
             
             time_since_latest = self.time - self.latest_event_time
             time_remaining = self.post_event_duration - time_since_latest
             
-            # Count events being recorded
             events_in_window = sum(1 for e in self.crushing_events 
                                    if e.time >= self.pending_event_time and e.time <= self.latest_event_time)
             
-            record_text = font.render(f"RECORDING: {events_in_window} event(s) - {time_remaining:.1f}s remaining", True, RED)
-            self.screen.blit(record_text, (SCREEN_WIDTH // 2 - 180, SCREEN_HEIGHT - 120))
+            # Recording indicator with icon
+            rec_x = SCREEN_WIDTH // 2 - 180
+            pygame.draw.circle(self.screen, ACCENT_RED, (rec_x + 8, SCREEN_HEIGHT - 115), 6)
+            record_text = font.render(f" REC  {events_in_window} event(s) - {time_remaining:.1f}s", True, TEXT_LIGHT)
+            self.screen.blit(record_text, (rec_x + 20, SCREEN_HEIGHT - 122))
             
+            # Progress bar
             progress = time_since_latest / self.post_event_duration
-            progress_width = 300
-            pygame.draw.rect(self.screen, GRAY, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 90, progress_width, 20))
-            pygame.draw.rect(self.screen, RED, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 90, int(progress_width * progress), 20))
-            pygame.draw.rect(self.screen, BLACK, (SCREEN_WIDTH // 2 - 150, SCREEN_HEIGHT - 90, progress_width, 20), 2)
+            bar_width = 300
+            bar_x = SCREEN_WIDTH // 2 - 150
+            bar_y = SCREEN_HEIGHT - 85
+            pygame.draw.rect(self.screen, PANEL_SECTION, (bar_x, bar_y, bar_width, 12), border_radius=6)
+            if progress > 0:
+                pygame.draw.rect(self.screen, ACCENT_RED, (bar_x, bar_y, int(bar_width * progress), 12), border_radius=6)
             
         elif self.playback_mode:
-            # Draw playback mode indicator
-            pygame.draw.rect(self.screen, ORANGE, panel_rect, 4)
+            # Playback mode - orange accent
+            pygame.draw.line(self.screen, ACCENT_ORANGE, (0, panel_rect.top), (SCREEN_WIDTH, panel_rect.top), 3)
             
-            mode_text = font.render("REPLAY MODE", True, ORANGE)
-            self.screen.blit(mode_text, (20, SCREEN_HEIGHT - 140))
+            # Mode indicator
+            mode_text = font.render(">> REPLAY MODE", True, ACCENT_ORANGE)
+            self.screen.blit(mode_text, (20, SCREEN_HEIGHT - 130))
             
-            # Draw play/pause button
-            self.play_button.text = "Play" if self.paused else "Pause"
+            # Play/pause button
+            self.play_button.text = "> Play" if self.paused else "|| Pause"
+            self.play_button.color = ACCENT_GREEN if self.paused else ACCENT_ORANGE
             self.play_button.draw(self.screen)
             
-            # Draw playback slider
+            # Timeline slider
             self.playback_slider.draw(self.screen)
             
-            # Draw exit button
-            self.exit_playback_button.draw(self.screen)
-            
-            # Draw playback time info
-            current_offset = self.playback_time - self.playback_start_time
-            total_duration = self.playback_end_time - self.playback_start_time
-            playback_info = f"Time: {current_offset:.1f}s / {total_duration:.1f}s"
-            info_text = font.render(playback_info, True, BLACK)
-            self.screen.blit(info_text, (20, SCREEN_HEIGHT - 115))
-            
-            # Draw event marker info (relative to replay start)
-            event_offset = self.playback_event_time - self.playback_start_time
-            event_info = f"Crush event at: {event_offset:.1f}s (middle)"
-            event_text = font.render(event_info, True, RED)
-            self.screen.blit(event_text, (20, SCREEN_HEIGHT - 90))
-            
-            # Draw event marker on slider
+            # Event marker on timeline
             if self.playback_slider.max_val > 0:
+                event_offset = self.playback_event_time - self.playback_start_time
                 event_normalized = event_offset / self.playback_slider.max_val
                 marker_x = self.playback_slider.rect.x + event_normalized * self.playback_slider.rect.width
-                pygame.draw.line(self.screen, RED, 
-                               (marker_x, self.playback_slider.rect.y - 5),
-                               (marker_x, self.playback_slider.rect.y + self.playback_slider.rect.height + 5), 3)
+                pygame.draw.polygon(self.screen, ACCENT_RED, [
+                    (marker_x, self.playback_slider.rect.y - 8),
+                    (marker_x - 5, self.playback_slider.rect.y - 15),
+                    (marker_x + 5, self.playback_slider.rect.y - 15)
+                ])
+            
+            # Exit button
+            self.exit_playback_button.draw(self.screen)
+            
+            # Time info
+            current_offset = self.playback_time - self.playback_start_time
+            total_duration = self.playback_end_time - self.playback_start_time
+            time_info = small_font.render(f"{current_offset:.1f}s / {total_duration:.1f}s", True, TEXT_DIM)
+            self.screen.blit(time_info, (self.playback_slider.rect.x, SCREEN_HEIGHT - 55))
+            
+            # Event info
+            event_offset = self.playback_event_time - self.playback_start_time
+            event_info = small_font.render(f"Event @ {event_offset:.1f}s", True, ACCENT_RED)
+            self.screen.blit(event_info, (self.playback_slider.rect.right - 80, SCREEN_HEIGHT - 55))
+            
         else:
-            # Normal mode controls
-            # Draw play/pause button
-            self.play_button.text = "Play" if self.paused else "Pause"
+            # Normal mode
+            # Status and time info (top left)
+            time_text = font.render(f"Time: {self.time:.1f}s", True, TEXT_LIGHT)
+            self.screen.blit(time_text, (520, SCREEN_HEIGHT - 138))
+            
+            status_color = ACCENT_RED if self.paused else ACCENT_GREEN
+            status_text = small_font.render("PAUSED" if self.paused else "RUNNING", True, status_color)
+            self.screen.blit(status_text, (520, SCREEN_HEIGHT - 118))
+            
+            # Play/pause button with dynamic styling
+            self.play_button.text = "> Play" if self.paused else "|| Pause"
+            self.play_button.color = ACCENT_GREEN if self.paused else ACCENT_RED
             self.play_button.draw(self.screen)
             
-            # Draw add sow and add piglet buttons
-            self.add_sow_button.draw(self.screen)
+            # Add buttons
             self.add_piglet_button.draw(self.screen)
+            self.add_sow_button.draw(self.screen)
             
-            # Draw speed slider
+            # Speed slider
             self.speed_slider.draw(self.screen)
             
-            # Draw sow dimension sliders
+            # Sow dimension sliders
             for slider in self.sow_sliders:
                 slider.draw(self.screen)
             
-            # Draw reset view button
+            # View controls (right side)
             self.reset_view_button.draw(self.screen)
             
-            # Draw zoom level
-            zoom_text = font.render(f"Zoom: {self.camera.zoom:.1f}x", True, BLACK)
-            self.screen.blit(zoom_text, (SCREEN_WIDTH - 120, SCREEN_HEIGHT - 95))
+            zoom_text = small_font.render(f"Zoom: {self.camera.zoom:.1f}x", True, TEXT_DIM)
+            self.screen.blit(zoom_text, (SCREEN_WIDTH - 100, SCREEN_HEIGHT - 95))
             
-            time_text = font.render(f"Time: {self.time:.1f}s", True, BLACK)
-            self.screen.blit(time_text, (20, SCREEN_HEIGHT - 130))
-            
-            # Draw status
-            status = "PAUSED" if self.paused else "RUNNING"
-            status_text = font.render(f"Status: {status}", True, BLACK)
-            self.screen.blit(status_text, (20, SCREEN_HEIGHT - 100))
-            
-            # Draw crushing events metrics
+            # Crushing events panel (right section)
             self.draw_metrics()
         
     def draw_metrics(self):
-        font = pygame.font.Font(None, 24)
+        font = pygame.font.Font(None, 22)
         small_font = pygame.font.Font(None, 18)
         
         # Clear event buttons
         self.event_buttons = []
         
-        # Title
-        title = font.render("Crushing Events (click to replay):", True, BLACK)
-        self.screen.blit(title, (SCREEN_WIDTH - 380, SCREEN_HEIGHT - 140))
+        # Events section background
+        section_rect = pygame.Rect(SCREEN_WIDTH - 400, SCREEN_HEIGHT - 145, 390, 135)
+        pygame.draw.rect(self.screen, PANEL_SECTION, section_rect, border_radius=8)
         
-        # Event count
-        count_text = font.render(f"Total: {len(self.crushing_events)}", True, RED)
-        self.screen.blit(count_text, (SCREEN_WIDTH - 380, SCREEN_HEIGHT - 115))
+        # Section header
+        pygame.draw.rect(self.screen, ACCENT_RED, 
+                        (section_rect.x, section_rect.y, section_rect.width, 24), 
+                        border_top_left_radius=8, border_top_right_radius=8)
+        title = font.render(f"! CRUSHING EVENTS ({len(self.crushing_events)})", True, TEXT_LIGHT)
+        self.screen.blit(title, (section_rect.x + 10, section_rect.y + 4))
         
-        # Recent events (show last 5) - make them clickable
-        y_offset = SCREEN_HEIGHT - 90
-        recent_events = self.crushing_events[-5:] if self.crushing_events else []
+        # Recent events (show last 4) - make them clickable
+        y_offset = SCREEN_HEIGHT - 115
+        recent_events = self.crushing_events[-4:] if self.crushing_events else []
         
         for event in reversed(recent_events):
-            # Check if this event can be replayed (has history)
+            # Check if this event can be replayed (has history covering the event)
             can_replay = (self.history and 
-                         self.history[0].time <= event.time - 5 and 
-                         self.history[-1].time >= event.time + 5)
+                         self.history[0].time <= event.time and 
+                         self.history[-1].time >= event.time)
             
             # Create button rect
-            btn_rect = pygame.Rect(SCREEN_WIDTH - 380, y_offset - 2, 360, 18)
+            btn_rect = pygame.Rect(section_rect.x + 5, y_offset - 2, section_rect.width - 10, 22)
             
             # Hover effect
             mouse_pos = pygame.mouse.get_pos()
@@ -1285,26 +1329,28 @@ class Simulation:
             if can_replay:
                 self.event_buttons.append((btn_rect, event))
                 if is_hovered:
-                    pygame.draw.rect(self.screen, LIGHT_GRAY, btn_rect)
+                    pygame.draw.rect(self.screen, PANEL_BG, btn_rect, border_radius=4)
+                    pygame.draw.rect(self.screen, ACCENT_BLUE, btn_rect, 1, border_radius=4)
             
             # Draw event text
-            color = BLUE if (can_replay and is_hovered) else (DARK_GRAY if can_replay else GRAY)
-            event_text = font.render(
-                f"t={event.time:.1f}s - Piglet #{event.piglet_id} by Sow #{event.sow_id}",
-                True, color
+            text_color = ACCENT_BLUE if (can_replay and is_hovered) else (TEXT_LIGHT if can_replay else TEXT_DIM)
+            event_text = small_font.render(
+                f"t={event.time:.1f}s  Piglet #{event.piglet_id} → Sow #{event.sow_id}",
+                True, text_color
             )
-            self.screen.blit(event_text, (SCREEN_WIDTH - 375, y_offset))
+            self.screen.blit(event_text, (section_rect.x + 25, y_offset + 2))
             
             # Draw replay indicator
             if can_replay:
-                replay_text = small_font.render("▶", True, BLUE if is_hovered else DARK_GRAY)
-                self.screen.blit(replay_text, (SCREEN_WIDTH - 395, y_offset + 2))
+                icon_color = ACCENT_BLUE if is_hovered else TEXT_DIM
+                replay_text = small_font.render(">", True, icon_color)
+                self.screen.blit(replay_text, (section_rect.x + 10, y_offset + 2))
             
-            y_offset += 18
+            y_offset += 24
             
         if not self.crushing_events:
-            no_events = font.render("No events recorded", True, GRAY)
-            self.screen.blit(no_events, (SCREEN_WIDTH - 380, SCREEN_HEIGHT - 90))
+            no_events = font.render("No events recorded", True, TEXT_DIM)
+            self.screen.blit(no_events, (section_rect.x + 10, SCREEN_HEIGHT - 95))
 
 
 if __name__ == "__main__":
