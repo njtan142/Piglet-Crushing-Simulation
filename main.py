@@ -1,0 +1,899 @@
+import pygame
+import random
+import math
+import json
+import os
+from enum import Enum
+from dataclasses import dataclass
+from typing import List, Tuple, Optional
+
+# Settings file path
+SETTINGS_FILE = "sow_settings.json"
+
+# Initialize Pygame
+pygame.init()
+
+# Screen dimensions
+SCREEN_WIDTH = 1200
+SCREEN_HEIGHT = 800
+PIGPEN_MARGIN = 50
+CONTROL_PANEL_HEIGHT = 150
+
+# Pigpen size: 4 square meters = 2m x 2m square
+# Using 200 pixels per meter for visualization
+PIXELS_PER_METER = 200
+PIGPEN_SIZE = 2 * PIXELS_PER_METER  # 2 meters = 400 pixels
+
+# Colors
+WHITE = (255, 255, 255)
+BLACK = (0, 0, 0)
+BROWN = (139, 69, 19)
+LIGHT_BROWN = (205, 133, 63)
+PINK = (255, 182, 193)
+DARK_PINK = (255, 105, 180)
+GREEN = (0, 255, 0)
+RED = (255, 0, 0)
+YELLOW = (255, 255, 0)
+BLUE = (0, 100, 255)
+GRAY = (128, 128, 128)
+LIGHT_GRAY = (200, 200, 200)
+DARK_GRAY = (64, 64, 64)
+STRAW_COLOR = (218, 165, 32)
+
+# Sow colors based on state
+SOW_COLORS = {
+    'standing': (180, 100, 80),   # Reddish brown
+    'sitting': (160, 80, 60),     # Darker brown
+    'lying': (140, 60, 40)        # Even darker brown
+}
+
+PIGLET_COLOR = (255, 200, 200)  # Light pink
+
+
+class SowSettings:
+    """Manages sow dimension multipliers with local save/load"""
+    def __init__(self):
+        # Default multipliers for each state
+        self.standing_width = 0.6
+        self.standing_height = 0.8
+        self.sitting_size = 0.85
+        self.lying_width = 1.4
+        self.lying_height = 1.0
+        self.load()
+    
+    def load(self):
+        """Load settings from file if it exists"""
+        if os.path.exists(SETTINGS_FILE):
+            try:
+                with open(SETTINGS_FILE, 'r') as f:
+                    data = json.load(f)
+                    self.standing_width = data.get('standing_width', self.standing_width)
+                    self.standing_height = data.get('standing_height', self.standing_height)
+                    self.sitting_size = data.get('sitting_size', self.sitting_size)
+                    self.lying_width = data.get('lying_width', self.lying_width)
+                    self.lying_height = data.get('lying_height', self.lying_height)
+            except (json.JSONDecodeError, IOError):
+                pass  # Use defaults if file is corrupted
+    
+    def save(self):
+        """Save settings to file"""
+        data = {
+            'standing_width': self.standing_width,
+            'standing_height': self.standing_height,
+            'sitting_size': self.sitting_size,
+            'lying_width': self.lying_width,
+            'lying_height': self.lying_height
+        }
+        try:
+            with open(SETTINGS_FILE, 'w') as f:
+                json.dump(data, f, indent=2)
+        except IOError:
+            pass
+
+
+# Global sow settings instance
+sow_settings = SowSettings()
+
+
+class Camera:
+    """Handles pan and zoom for the simulation view"""
+    def __init__(self, screen_width: int, screen_height: int):
+        self.offset_x = 0.0
+        self.offset_y = 0.0
+        self.zoom = 1.0
+        self.min_zoom = 0.25
+        self.max_zoom = 4.0
+        self.screen_width = screen_width
+        self.screen_height = screen_height
+        self.panning = False
+        self.pan_start_x = 0
+        self.pan_start_y = 0
+        
+    def world_to_screen(self, x: float, y: float) -> Tuple[float, float]:
+        """Convert world coordinates to screen coordinates"""
+        screen_x = (x + self.offset_x) * self.zoom + self.screen_width / 2 * (1 - self.zoom)
+        screen_y = (y + self.offset_y) * self.zoom + self.screen_height / 2 * (1 - self.zoom)
+        return screen_x, screen_y
+    
+    def screen_to_world(self, x: float, y: float) -> Tuple[float, float]:
+        """Convert screen coordinates to world coordinates"""
+        world_x = (x - self.screen_width / 2 * (1 - self.zoom)) / self.zoom - self.offset_x
+        world_y = (y - self.screen_height / 2 * (1 - self.zoom)) / self.zoom - self.offset_y
+        return world_x, world_y
+    
+    def handle_event(self, event: pygame.event.Event, control_panel_top: int) -> bool:
+        """Handle pan and zoom events. Returns True if event was consumed."""
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            # Only pan in the simulation area (above control panel)
+            if event.pos[1] < control_panel_top:
+                if event.button == 2 or event.button == 3:  # Middle or right click
+                    self.panning = True
+                    self.pan_start_x = event.pos[0]
+                    self.pan_start_y = event.pos[1]
+                    return True
+                elif event.button == 4:  # Scroll up - zoom in
+                    self.zoom_at(event.pos[0], event.pos[1], 1.1)
+                    return True
+                elif event.button == 5:  # Scroll down - zoom out
+                    self.zoom_at(event.pos[0], event.pos[1], 0.9)
+                    return True
+                    
+        elif event.type == pygame.MOUSEBUTTONUP:
+            if event.button == 2 or event.button == 3:
+                self.panning = False
+                return True
+                
+        elif event.type == pygame.MOUSEMOTION:
+            if self.panning:
+                dx = event.pos[0] - self.pan_start_x
+                dy = event.pos[1] - self.pan_start_y
+                self.offset_x += dx / self.zoom
+                self.offset_y += dy / self.zoom
+                self.pan_start_x = event.pos[0]
+                self.pan_start_y = event.pos[1]
+                return True
+                
+        elif event.type == pygame.MOUSEWHEEL:
+            # Get mouse position for zoom center
+            mouse_x, mouse_y = pygame.mouse.get_pos()
+            if mouse_y < control_panel_top:
+                if event.y > 0:
+                    self.zoom_at(mouse_x, mouse_y, 1.1)
+                elif event.y < 0:
+                    self.zoom_at(mouse_x, mouse_y, 0.9)
+                return True
+                
+        return False
+    
+    def zoom_at(self, screen_x: float, screen_y: float, factor: float):
+        """Zoom centered on a screen position"""
+        # Get world position before zoom
+        world_x, world_y = self.screen_to_world(screen_x, screen_y)
+        
+        # Apply zoom
+        new_zoom = self.zoom * factor
+        self.zoom = max(self.min_zoom, min(self.max_zoom, new_zoom))
+        
+        # Adjust offset to keep the point under mouse stationary
+        new_world_x, new_world_y = self.screen_to_world(screen_x, screen_y)
+        self.offset_x += new_world_x - world_x
+        self.offset_y += new_world_y - world_y
+    
+    def reset(self):
+        """Reset camera to default view"""
+        self.offset_x = 0.0
+        self.offset_y = 0.0
+        self.zoom = 1.0
+
+
+class SowState(Enum):
+    STANDING = 'standing'
+    SITTING = 'sitting'
+    LYING = 'lying'
+
+
+@dataclass
+class CrushingEvent:
+    time: float
+    piglet_id: int
+    sow_id: int
+
+
+class Pig:
+    def __init__(self, x: float, y: float, pig_id: int):
+        self.id = pig_id
+        self.x = x
+        self.y = y
+        self.vx = random.uniform(-50, 50)
+        self.vy = random.uniform(-50, 50)
+        self.direction_change_timer = random.uniform(1, 3)
+        self.width = 60
+        self.height = 40
+        self.collision_width = 50
+        self.collision_height = 30
+        self.selected = False
+        
+    def get_collision_rect(self) -> pygame.Rect:
+        return pygame.Rect(
+            self.x - self.collision_width / 2,
+            self.y - self.collision_height / 2,
+            self.collision_width,
+            self.collision_height
+        )
+    
+    def update(self, dt: float, bounds: pygame.Rect):
+        # Update direction timer
+        self.direction_change_timer -= dt
+        if self.direction_change_timer <= 0:
+            self.vx = random.uniform(-50, 50)
+            self.vy = random.uniform(-50, 50)
+            self.direction_change_timer = random.uniform(1, 3)
+        
+        # Update position
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        
+        # Keep within bounds
+        half_w = self.width / 2
+        half_h = self.height / 2
+        
+        if self.x - half_w < bounds.left:
+            self.x = bounds.left + half_w
+            self.vx = abs(self.vx)
+        elif self.x + half_w > bounds.right:
+            self.x = bounds.right - half_w
+            self.vx = -abs(self.vx)
+            
+        if self.y - half_h < bounds.top:
+            self.y = bounds.top + half_h
+            self.vy = abs(self.vy)
+        elif self.y + half_h > bounds.bottom:
+            self.y = bounds.bottom - half_h
+            self.vy = -abs(self.vy)
+    
+    def contains_point(self, x: float, y: float) -> bool:
+        # Check if point is inside the oval
+        dx = (x - self.x) / (self.width / 2)
+        dy = (y - self.y) / (self.height / 2)
+        return dx * dx + dy * dy <= 1
+    
+    def draw(self, screen: pygame.Surface, color: Tuple[int, int, int], camera: 'Camera' = None):
+        # Get screen coordinates
+        if camera:
+            screen_x, screen_y = camera.world_to_screen(self.x, self.y)
+            scaled_width = self.width * camera.zoom
+            scaled_height = self.height * camera.zoom
+            scaled_coll_width = self.collision_width * camera.zoom
+            scaled_coll_height = self.collision_height * camera.zoom
+        else:
+            screen_x, screen_y = self.x, self.y
+            scaled_width = self.width
+            scaled_height = self.height
+            scaled_coll_width = self.collision_width
+            scaled_coll_height = self.collision_height
+        
+        # Draw oval body
+        rect = pygame.Rect(
+            screen_x - scaled_width / 2,
+            screen_y - scaled_height / 2,
+            scaled_width,
+            scaled_height
+        )
+        pygame.draw.ellipse(screen, color, rect)
+        pygame.draw.ellipse(screen, BLACK, rect, 2)
+        
+        # Draw collision rect in green
+        collision_rect = pygame.Rect(
+            screen_x - scaled_coll_width / 2,
+            screen_y - scaled_coll_height / 2,
+            scaled_coll_width,
+            scaled_coll_height
+        )
+        pygame.draw.rect(screen, GREEN, collision_rect, 2)
+        
+        # Draw selection indicator
+        if self.selected:
+            pygame.draw.ellipse(screen, YELLOW, rect, 4)
+
+
+class Sow(Pig):
+    def __init__(self, x: float, y: float, pig_id: int):
+        super().__init__(x, y, pig_id)
+        # Base dimensions
+        self.base_width = 100
+        self.base_height = 60
+        self.width = self.base_width
+        self.height = self.base_height
+        self.collision_width = 90
+        self.collision_height = 50
+        self.state = SowState.STANDING
+        self.state_change_timer = random.uniform(3, 8)
+        self.previous_state = self.state
+        self._update_dimensions()
+        
+    def _update_dimensions(self):
+        """Update sow dimensions based on current state using global settings"""
+        if self.state == SowState.STANDING:
+            # Thinner oval with less radius (smaller overall)
+            self.width = self.base_width * sow_settings.standing_width
+            self.height = self.base_height * sow_settings.standing_height
+            self.collision_width = self.width * 0.9
+            self.collision_height = self.height * 0.85
+        elif self.state == SowState.SITTING:
+            # Circle with less radius (compact)
+            size = min(self.base_width, self.base_height) * sow_settings.sitting_size
+            self.width = size
+            self.height = size
+            self.collision_width = self.width * 0.9
+            self.collision_height = self.height * 0.9
+        elif self.state == SowState.LYING:
+            # Larger oval with more radius (spread out)
+            self.width = self.base_width * sow_settings.lying_width
+            self.height = self.base_height * sow_settings.lying_height
+            self.collision_width = self.width * 0.9
+            self.collision_height = self.height * 0.85
+        
+    def update(self, dt: float, bounds: pygame.Rect):
+        self.previous_state = self.state
+        
+        # Update state timer
+        self.state_change_timer -= dt
+        if self.state_change_timer <= 0:
+            # Random state change
+            states = list(SowState)
+            self.state = random.choice(states)
+            self.state_change_timer = random.uniform(3, 8)
+            
+            # Set speed based on state - only move when standing
+            if self.state == SowState.STANDING:
+                self.vx = random.uniform(-50, 50)
+                self.vy = random.uniform(-50, 50)
+            else:
+                # Sow doesn't move when sitting or lying
+                self.vx = 0
+                self.vy = 0
+            
+            # Update dimensions based on new state
+            self._update_dimensions()
+        
+        # Only update position if standing
+        if self.state == SowState.STANDING:
+            super().update(dt, bounds)
+    
+    def is_dangerous_transition(self) -> bool:
+        """Check if sow just transitioned to a more dangerous state"""
+        if self.previous_state == SowState.STANDING and self.state in [SowState.SITTING, SowState.LYING]:
+            return True
+        if self.previous_state == SowState.SITTING and self.state == SowState.LYING:
+            return True
+        return False
+    
+    def draw(self, screen: pygame.Surface, color: Tuple[int, int, int] = None, camera: 'Camera' = None):
+        if color is None:
+            color = SOW_COLORS[self.state.value]
+        super().draw(screen, color, camera)
+        
+        # Draw state indicator
+        if camera:
+            screen_x, screen_y = camera.world_to_screen(self.x, self.y)
+        else:
+            screen_x, screen_y = self.x, self.y
+        font = pygame.font.Font(None, max(12, int(20 * (camera.zoom if camera else 1))))
+        text = font.render(self.state.value.upper(), True, WHITE)
+        text_rect = text.get_rect(center=(screen_x, screen_y))
+        screen.blit(text, text_rect)
+
+
+class Piglet(Pig):
+    def __init__(self, x: float, y: float, pig_id: int):
+        super().__init__(x, y, pig_id)
+        self.width = 40
+        self.height = 25
+        self.collision_width = 30
+        self.collision_height = 20
+        self.vx = random.uniform(-80, 80)
+        self.vy = random.uniform(-80, 80)
+        
+    def draw(self, screen: pygame.Surface, color: Tuple[int, int, int] = None, camera: 'Camera' = None):
+        if color is None:
+            color = PIGLET_COLOR
+        super().draw(screen, color, camera)
+
+
+class Button:
+    def __init__(self, x: int, y: int, width: int, height: int, text: str, color: Tuple[int, int, int] = GRAY):
+        self.rect = pygame.Rect(x, y, width, height)
+        self.text = text
+        self.color = color
+        self.hover_color = tuple(min(c + 30, 255) for c in color)
+        self.is_hovered = False
+        
+    def draw(self, screen: pygame.Surface):
+        color = self.hover_color if self.is_hovered else self.color
+        pygame.draw.rect(screen, color, self.rect)
+        pygame.draw.rect(screen, BLACK, self.rect, 2)
+        
+        font = pygame.font.Font(None, 24)
+        text = font.render(self.text, True, BLACK)
+        text_rect = text.get_rect(center=self.rect.center)
+        screen.blit(text, text_rect)
+        
+    def handle_event(self, event: pygame.event.Event) -> bool:
+        if event.type == pygame.MOUSEMOTION:
+            self.is_hovered = self.rect.collidepoint(event.pos)
+        elif event.type == pygame.MOUSEBUTTONDOWN:
+            if self.rect.collidepoint(event.pos):
+                return True
+        return False
+
+
+class Slider:
+    def __init__(self, x: int, y: int, width: int, height: int, min_val: float, max_val: float, initial: float, label: str):
+        self.rect = pygame.Rect(x, y, width, height)
+        self.min_val = min_val
+        self.max_val = max_val
+        self.value = initial
+        self.label = label
+        self.dragging = False
+        
+    def draw(self, screen: pygame.Surface):
+        # Draw track
+        track_rect = pygame.Rect(self.rect.x, self.rect.y + self.rect.height // 2 - 3, self.rect.width, 6)
+        pygame.draw.rect(screen, GRAY, track_rect)
+        pygame.draw.rect(screen, BLACK, track_rect, 1)
+        
+        # Draw handle
+        normalized = (self.value - self.min_val) / (self.max_val - self.min_val)
+        handle_x = self.rect.x + normalized * self.rect.width
+        handle_rect = pygame.Rect(handle_x - 8, self.rect.y, 16, self.rect.height)
+        pygame.draw.rect(screen, LIGHT_GRAY, handle_rect)
+        pygame.draw.rect(screen, BLACK, handle_rect, 2)
+        
+        # Draw label
+        font = pygame.font.Font(None, 20)
+        text = font.render(f"{self.label}: {self.value:.1f}", True, BLACK)
+        screen.blit(text, (self.rect.x, self.rect.y - 20))
+        
+    def handle_event(self, event: pygame.event.Event) -> bool:
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            if self.rect.collidepoint(event.pos):
+                self.dragging = True
+                self._update_value(event.pos[0])
+                return True
+        elif event.type == pygame.MOUSEBUTTONUP:
+            self.dragging = False
+        elif event.type == pygame.MOUSEMOTION:
+            if self.dragging:
+                self._update_value(event.pos[0])
+                return True
+        return False
+    
+    def _update_value(self, mouse_x: int):
+        normalized = (mouse_x - self.rect.x) / self.rect.width
+        normalized = max(0, min(1, normalized))
+        self.value = self.min_val + normalized * (self.max_val - self.min_val)
+
+
+class ParameterEditor:
+    def __init__(self):
+        self.visible = False
+        self.pig: Optional[Pig] = None
+        self.rect = pygame.Rect(0, 0, 250, 200)
+        self.sliders: List[Slider] = []
+        
+    def show(self, pig: Pig, screen_width: int, screen_height: int):
+        self.visible = True
+        self.pig = pig
+        
+        # Position the editor near the pig but within screen bounds
+        self.rect.x = min(max(10, int(pig.x) + 50), screen_width - self.rect.width - 10)
+        self.rect.y = min(max(10, int(pig.y) - 100), screen_height - CONTROL_PANEL_HEIGHT - self.rect.height - 10)
+        
+        # Create sliders for parameters
+        self.sliders = [
+            Slider(self.rect.x + 20, self.rect.y + 50, 200, 20, 20, 150, pig.width, "Width"),
+            Slider(self.rect.x + 20, self.rect.y + 100, 200, 20, 15, 100, pig.height, "Height"),
+            Slider(self.rect.x + 20, self.rect.y + 150, 200, 20, 10, 140, pig.collision_width, "Collision W"),
+        ]
+        
+    def hide(self):
+        self.visible = False
+        self.pig = None
+        
+    def draw(self, screen: pygame.Surface):
+        if not self.visible:
+            return
+            
+        # Draw background
+        pygame.draw.rect(screen, WHITE, self.rect)
+        pygame.draw.rect(screen, BLACK, self.rect, 2)
+        
+        # Draw title
+        font = pygame.font.Font(None, 24)
+        title = "Sow Parameters" if isinstance(self.pig, Sow) else "Piglet Parameters"
+        text = font.render(title, True, BLACK)
+        screen.blit(text, (self.rect.x + 10, self.rect.y + 10))
+        
+        # Draw sliders
+        for slider in self.sliders:
+            slider.draw(screen)
+            
+    def handle_event(self, event: pygame.event.Event) -> bool:
+        if not self.visible:
+            return False
+            
+        for i, slider in enumerate(self.sliders):
+            if slider.handle_event(event):
+                # Update pig parameters
+                if self.pig:
+                    if i == 0:
+                        self.pig.width = slider.value
+                    elif i == 1:
+                        self.pig.height = slider.value
+                    elif i == 2:
+                        self.pig.collision_width = slider.value
+                        self.pig.collision_height = slider.value * (self.pig.height / self.pig.width)
+                return True
+                
+        # Check for click outside to close
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            if not self.rect.collidepoint(event.pos):
+                self.hide()
+                if self.pig:
+                    self.pig.selected = False
+                return True
+                
+        return False
+
+
+class Simulation:
+    def __init__(self):
+        self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+        pygame.display.set_caption("Sow & Piglet Crushing Simulation")
+        self.clock = pygame.time.Clock()
+        
+        # Simulation state
+        self.running = True
+        self.paused = False
+        self.speed = 1.0
+        self.time = 0.0
+        
+        # Pigpen bounds - 4 square meters (2m x 2m), centered horizontally
+        pigpen_x = (SCREEN_WIDTH - PIGPEN_SIZE) // 2
+        pigpen_y = PIGPEN_MARGIN
+        self.pigpen = pygame.Rect(
+            pigpen_x,
+            pigpen_y,
+            PIGPEN_SIZE,
+            PIGPEN_SIZE
+        )
+        
+        # Create pigs
+        self.sows: List[Sow] = []
+        self.piglets: List[Piglet] = []
+        self.next_id = 0
+        
+        # Create initial sows
+        for i in range(2):
+            x = random.randint(self.pigpen.left + 100, self.pigpen.right - 100)
+            y = random.randint(self.pigpen.top + 100, self.pigpen.bottom - 100)
+            self.sows.append(Sow(x, y, self.next_id))
+            self.next_id += 1
+            
+        # Create initial piglets
+        for i in range(6):
+            x = random.randint(self.pigpen.left + 50, self.pigpen.right - 50)
+            y = random.randint(self.pigpen.top + 50, self.pigpen.bottom - 50)
+            self.piglets.append(Piglet(x, y, self.next_id))
+            self.next_id += 1
+        
+        # Crushing events
+        self.crushing_events: List[CrushingEvent] = []
+        self.active_overlaps: set = set()  # Track current overlaps (piglet_id, sow_id)
+        
+        # UI elements
+        self.play_button = Button(SCREEN_WIDTH // 2 - 120, SCREEN_HEIGHT - 130, 100, 40, "Play/Pause")
+        self.speed_slider = Slider(SCREEN_WIDTH // 2 + 20, SCREEN_HEIGHT - 110, 200, 30, 0.1, 3.0, 1.0, "Speed")
+        self.parameter_editor = ParameterEditor()
+        
+        # Sow dimension multiplier sliders
+        self.sow_sliders = [
+            Slider(20, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.standing_width, "Stand W"),
+            Slider(160, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.standing_height, "Stand H"),
+            Slider(300, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.sitting_size, "Sit Size"),
+            Slider(440, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.lying_width, "Lie W"),
+            Slider(580, SCREEN_HEIGHT - 70, 120, 20, 0.3, 2.0, sow_settings.lying_height, "Lie H"),
+        ]
+        
+        # Camera for pan and zoom
+        self.camera = Camera(SCREEN_WIDTH, SCREEN_HEIGHT)
+        self.reset_view_button = Button(SCREEN_WIDTH - 120, SCREEN_HEIGHT - 130, 100, 30, "Reset View")
+        
+    def run(self):
+        while self.running:
+            dt = self.clock.tick(60) / 1000.0  # Delta time in seconds
+            
+            self.handle_events()
+            
+            if not self.paused:
+                self.update(dt * self.speed)
+                
+            self.draw()
+            
+        pygame.quit()
+        
+    def handle_events(self):
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                self.running = False
+            
+            # Handle camera pan/zoom first
+            if self.camera.handle_event(event, SCREEN_HEIGHT - CONTROL_PANEL_HEIGHT):
+                continue
+                
+            # Handle UI elements
+            if self.parameter_editor.handle_event(event):
+                continue
+                
+            if self.play_button.handle_event(event):
+                self.paused = not self.paused
+            
+            if self.reset_view_button.handle_event(event):
+                self.camera.reset()
+                
+            if self.speed_slider.handle_event(event):
+                self.speed = self.speed_slider.value
+            
+            # Handle sow dimension sliders
+            for i, slider in enumerate(self.sow_sliders):
+                if slider.handle_event(event):
+                    if i == 0:
+                        sow_settings.standing_width = slider.value
+                    elif i == 1:
+                        sow_settings.standing_height = slider.value
+                    elif i == 2:
+                        sow_settings.sitting_size = slider.value
+                    elif i == 3:
+                        sow_settings.lying_width = slider.value
+                    elif i == 4:
+                        sow_settings.lying_height = slider.value
+                    # Save settings and update all sows
+                    sow_settings.save()
+                    for sow in self.sows:
+                        sow._update_dimensions()
+                
+            # Handle pig selection
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                if event.button == 1 and event.pos[1] < SCREEN_HEIGHT - CONTROL_PANEL_HEIGHT:
+                    # Convert screen coordinates to world coordinates
+                    world_x, world_y = self.camera.screen_to_world(event.pos[0], event.pos[1])
+                    clicked_pig = None
+                    
+                    # Check sows first (they're bigger)
+                    for sow in self.sows:
+                        if sow.contains_point(world_x, world_y):
+                            clicked_pig = sow
+                            break
+                            
+                    # Check piglets
+                    if not clicked_pig:
+                        for piglet in self.piglets:
+                            if piglet.contains_point(world_x, world_y):
+                                clicked_pig = piglet
+                                break
+                    
+                    # Deselect all pigs
+                    for pig in self.sows + self.piglets:
+                        pig.selected = False
+                        
+                    if clicked_pig:
+                        clicked_pig.selected = True
+                        self.parameter_editor.show(clicked_pig, SCREEN_WIDTH, SCREEN_HEIGHT)
+                        
+    def update(self, dt: float):
+        self.time += dt
+        
+        # Update all pigs
+        for sow in self.sows:
+            sow.update(dt, self.pigpen)
+            
+        for piglet in self.piglets:
+            piglet.update(dt, self.pigpen)
+            
+        # Check for crushing events
+        self.check_crushing()
+        
+    def check_crushing(self):
+        current_overlaps = set()
+        
+        for piglet in self.piglets:
+            piglet_rect = piglet.get_collision_rect()
+            
+            for sow in self.sows:
+                sow_rect = sow.get_collision_rect()
+                
+                if piglet_rect.colliderect(sow_rect):
+                    overlap_key = (piglet.id, sow.id)
+                    current_overlaps.add(overlap_key)
+                    
+                    # Check for crushing event (dangerous state transition while overlapping)
+                    if sow.is_dangerous_transition():
+                        # Record the crushing event
+                        event = CrushingEvent(self.time, piglet.id, sow.id)
+                        self.crushing_events.append(event)
+                        # Pause the simulation when crushing event happens
+                        self.paused = True
+                        
+        self.active_overlaps = current_overlaps
+        
+    def draw(self):
+        self.screen.fill(STRAW_COLOR)
+        
+        # Draw pigpen
+        self.draw_pigpen()
+        
+        # Draw pigs first
+        for sow in self.sows:
+            sow.draw(self.screen, camera=self.camera)
+            
+        for piglet in self.piglets:
+            piglet.draw(self.screen, camera=self.camera)
+        
+        # Draw overlap warnings on top of pigs
+        self.draw_overlap_warnings()
+            
+        # Draw parameter editor
+        self.parameter_editor.draw(self.screen)
+        
+        # Draw control panel
+        self.draw_control_panel()
+        
+        pygame.display.flip()
+        
+    def draw_pigpen(self):
+        # Get screen coordinates for pigpen
+        left, top = self.camera.world_to_screen(self.pigpen.left, self.pigpen.top)
+        right, bottom = self.camera.world_to_screen(self.pigpen.right, self.pigpen.bottom)
+        width = right - left
+        height = bottom - top
+        screen_rect = pygame.Rect(left, top, width, height)
+        
+        # Draw pen background
+        pygame.draw.rect(self.screen, LIGHT_BROWN, screen_rect)
+        
+        # Draw fence
+        pygame.draw.rect(self.screen, BROWN, screen_rect, max(2, int(8 * self.camera.zoom)))
+        
+        # Draw fence posts
+        post_spacing = 50 * self.camera.zoom
+        post_size = max(2, int(10 * self.camera.zoom))
+        
+        for x in range(int(left), int(right), max(1, int(post_spacing))):
+            pygame.draw.rect(self.screen, DARK_GRAY, (x - post_size//2, top - post_size, post_size, post_size * 2))
+            pygame.draw.rect(self.screen, DARK_GRAY, (x - post_size//2, bottom - post_size, post_size, post_size * 2))
+            
+        for y in range(int(top), int(bottom), max(1, int(post_spacing))):
+            pygame.draw.rect(self.screen, DARK_GRAY, (left - post_size, y - post_size//2, post_size * 2, post_size))
+            pygame.draw.rect(self.screen, DARK_GRAY, (right - post_size, y - post_size//2, post_size * 2, post_size))
+            
+    def draw_overlap_warnings(self):
+        """Draw warning indicators for overlapping pigs"""
+        for piglet in self.piglets:
+            piglet_rect = piglet.get_collision_rect()
+            
+            for sow in self.sows:
+                sow_rect = sow.get_collision_rect()
+                
+                if piglet_rect.colliderect(sow_rect):
+                    # Calculate intersection rectangle in world coordinates
+                    intersect_left = max(piglet_rect.left, sow_rect.left)
+                    intersect_top = max(piglet_rect.top, sow_rect.top)
+                    intersect_right = min(piglet_rect.right, sow_rect.right)
+                    intersect_bottom = min(piglet_rect.bottom, sow_rect.bottom)
+                    
+                    # Convert to screen coordinates
+                    screen_left, screen_top = self.camera.world_to_screen(intersect_left, intersect_top)
+                    screen_right, screen_bottom = self.camera.world_to_screen(intersect_right, intersect_bottom)
+                    intersect_width = screen_right - screen_left
+                    intersect_height = screen_bottom - screen_top
+                    
+                    # Draw blue overlay for intersection
+                    if intersect_width > 0 and intersect_height > 0:
+                        intersect_surface = pygame.Surface((int(intersect_width), int(intersect_height)), pygame.SRCALPHA)
+                        intersect_surface.fill((*BLUE, 150))  # Blue with alpha
+                        self.screen.blit(intersect_surface, (screen_left, screen_top))
+                        # Draw border
+                        pygame.draw.rect(self.screen, BLUE, 
+                                        (screen_left, screen_top, intersect_width, intersect_height), 2)
+                    
+                    # Draw warning indicator
+                    center_x = (piglet.x + sow.x) / 2
+                    center_y = (piglet.y + sow.y) / 2
+                    screen_center_x, screen_center_y = self.camera.world_to_screen(center_x, center_y)
+                    
+                    # Pulsing effect
+                    pulse = abs(math.sin(self.time * 5)) * 0.5 + 0.5
+                    radius = int((20 + pulse * 10) * self.camera.zoom)
+                    
+                    # Draw warning circle
+                    if radius > 0:
+                        warning_surface = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
+                        alpha = int(150 * pulse)
+                        pygame.draw.circle(warning_surface, (*RED, alpha), (radius, radius), radius)
+                        self.screen.blit(warning_surface, (screen_center_x - radius, screen_center_y - radius))
+                    
+                    # Draw exclamation mark
+                    font = pygame.font.Font(None, max(12, int(36 * self.camera.zoom)))
+                    text = font.render("!", True, RED)
+                    text_rect = text.get_rect(center=(screen_center_x, screen_center_y))
+                    self.screen.blit(text, text_rect)
+                    
+    def draw_control_panel(self):
+        # Draw panel background
+        panel_rect = pygame.Rect(0, SCREEN_HEIGHT - CONTROL_PANEL_HEIGHT, SCREEN_WIDTH, CONTROL_PANEL_HEIGHT)
+        pygame.draw.rect(self.screen, LIGHT_GRAY, panel_rect)
+        pygame.draw.line(self.screen, BLACK, (0, panel_rect.top), (SCREEN_WIDTH, panel_rect.top), 2)
+        
+        # Draw play/pause button
+        self.play_button.text = "Play" if self.paused else "Pause"
+        self.play_button.draw(self.screen)
+        
+        # Draw speed slider
+        self.speed_slider.draw(self.screen)
+        
+        # Draw sow dimension sliders
+        for slider in self.sow_sliders:
+            slider.draw(self.screen)
+        
+        # Draw reset view button
+        self.reset_view_button.draw(self.screen)
+        
+        # Draw simulation time
+        font = pygame.font.Font(None, 24)
+        
+        # Draw zoom level
+        zoom_text = font.render(f"Zoom: {self.camera.zoom:.1f}x", True, BLACK)
+        self.screen.blit(zoom_text, (SCREEN_WIDTH - 120, SCREEN_HEIGHT - 95))
+        
+        time_text = font.render(f"Time: {self.time:.1f}s", True, BLACK)
+        self.screen.blit(time_text, (20, SCREEN_HEIGHT - 130))
+        
+        # Draw status
+        status = "PAUSED" if self.paused else "RUNNING"
+        status_text = font.render(f"Status: {status}", True, BLACK)
+        self.screen.blit(status_text, (20, SCREEN_HEIGHT - 100))
+        
+        # Draw crushing events metrics
+        self.draw_metrics()
+        
+    def draw_metrics(self):
+        font = pygame.font.Font(None, 24)
+        
+        # Title
+        title = font.render("Crushing Events:", True, BLACK)
+        self.screen.blit(title, (SCREEN_WIDTH - 350, SCREEN_HEIGHT - 140))
+        
+        # Event count
+        count_text = font.render(f"Total: {len(self.crushing_events)}", True, RED)
+        self.screen.blit(count_text, (SCREEN_WIDTH - 350, SCREEN_HEIGHT - 115))
+        
+        # Recent events (show last 5)
+        y_offset = SCREEN_HEIGHT - 90
+        recent_events = self.crushing_events[-5:] if self.crushing_events else []
+        
+        for event in reversed(recent_events):
+            event_text = font.render(
+                f"t={event.time:.1f}s - Piglet #{event.piglet_id} by Sow #{event.sow_id}",
+                True, DARK_GRAY
+            )
+            self.screen.blit(event_text, (SCREEN_WIDTH - 350, y_offset))
+            y_offset += 18
+            
+        if not self.crushing_events:
+            no_events = font.render("No events recorded", True, GRAY)
+            self.screen.blit(no_events, (SCREEN_WIDTH - 350, SCREEN_HEIGHT - 90))
+
+
+if __name__ == "__main__":
+    simulation = Simulation()
+    simulation.run()
